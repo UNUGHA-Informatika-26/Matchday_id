@@ -1,11 +1,11 @@
 {
-    "name": "matchday_id",
-    "short_name": "matchday_id",
+    "name": "MATCHDAY ID",
+    "short_name": "MATCHDAY",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#F5F7FB",
+    "theme_color": "#152640",
+    "description": "Manajemen turnamen sepak bola komunitas.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

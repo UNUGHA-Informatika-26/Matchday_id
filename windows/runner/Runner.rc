@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.matchday" "\0"
-            VALUE "FileDescription", "matchday_id" "\0"
+            VALUE "FileDescription", "MATCHDAY ID" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "matchday_id" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.matchday. All rights reserved." "\0"
             VALUE "OriginalFilename", "matchday_id.exe" "\0"
-            VALUE "ProductName", "matchday_id" "\0"
+            VALUE "ProductName", "MATCHDAY ID" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
