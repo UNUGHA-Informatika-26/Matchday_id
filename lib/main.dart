@@ -1,9 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app/app.dart';
 import 'core/config/supabase_config.dart';
+import 'core/offline/local_database.dart';
 import 'core/utils/app_localization.dart';
 import 'features/auth/cubit/auth_cubit.dart';
 import 'features/auth/cubit/account_type_cubit.dart';
@@ -20,11 +22,27 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeAppLocalization();
 
+  LocalDatabase? localDatabase;
+  if (!kIsWeb &&
+      const {
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+        TargetPlatform.macOS,
+      }.contains(defaultTargetPlatform)) {
+    try {
+      localDatabase = await LocalDatabase.open();
+    } catch (error) {
+      debugPrint('MATCHDAY_ID local SQLite unavailable: $error');
+    }
+  }
+
   if (SupabaseConfig.isConfigured) {
     await Supabase.initialize(
       url: SupabaseConfig.projectUri!.toString(),
       publishableKey: SupabaseConfig.publishableKey.trim(),
     );
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    if (userId != null) await localDatabase?.refreshStatus(userId);
   }
 
   runApp(
@@ -38,11 +56,13 @@ Future<void> main() async {
         RepositoryProvider<WorkspaceRepository>(
           create: (_) => WorkspaceRepository(
             SupabaseConfig.isConfigured ? Supabase.instance.client : null,
+            localDatabase: localDatabase,
           ),
         ),
         RepositoryProvider<CompetitionRepository>(
           create: (_) => CompetitionRepository(
             SupabaseConfig.isConfigured ? Supabase.instance.client : null,
+            localDatabase: localDatabase,
           ),
         ),
         RepositoryProvider<IdentityDocumentRepository>(
@@ -117,7 +137,7 @@ Future<void> main() async {
                     IdentityDocumentCubit(identityDocumentRepository),
               ),
             ],
-            child: const MatchdayApp(),
+            child: MatchdayApp(offlineDatabase: localDatabase),
           );
         },
       ),

@@ -4,12 +4,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../core/offline/local_database.dart';
 import '../domain/competition_validation.dart';
 import '../domain/formation_validation.dart';
 
 class CompetitionRepository {
-  CompetitionRepository(this._client);
+  CompetitionRepository(this._client, {this._localDatabase});
   final SupabaseClient? _client;
+  final LocalDatabase? _localDatabase;
   static const _uuid = Uuid();
   SupabaseClient get client =>
       _client ?? (throw const AuthException('Supabase belum dikonfigurasi.'));
@@ -17,17 +19,34 @@ class CompetitionRepository {
       client.auth.currentUser?.id ??
       (throw const AuthException('Sesi berakhir. Silakan masuk kembali.'));
 
+  Future<List<Map<String, dynamic>>> _readThrough(
+    String key,
+    Future<List<Map<String, dynamic>>> Function() fetch,
+  ) {
+    final local = _localDatabase;
+    if (local == null) return fetch();
+    return local.readThrough(
+      userId: userId,
+      cacheKey: 'competition:$key:$userId',
+      fetchRemote: fetch,
+      client: client,
+    );
+  }
+
   Future<List<Map<String, dynamic>>> tournaments({
     String? organizerId,
     String? tournamentId,
-  }) async {
-    var query = client.from('tournaments').select('*');
-    if (organizerId != null) query = query.eq('organizer_id', organizerId);
-    if (tournamentId != null) query = query.eq('id', tournamentId);
-    return List<Map<String, dynamic>>.from(
-      await query.order('created_at', ascending: false),
-    );
-  }
+  }) => _readThrough(
+    'tournaments:${organizerId ?? 'visible'}:${tournamentId ?? 'all'}',
+    () async {
+      var query = client.from('tournaments').select('*');
+      if (organizerId != null) query = query.eq('organizer_id', organizerId);
+      if (tournamentId != null) query = query.eq('id', tournamentId);
+      return List<Map<String, dynamic>>.from(
+        await query.order('created_at', ascending: false),
+      );
+    },
+  );
 
   Future<String> saveTournament(
     Map<String, dynamic> values, {
@@ -36,24 +55,51 @@ class CompetitionRepository {
     if (id == null || values.containsKey('name')) {
       CompetitionValidation.validateTournament(values);
     }
-    final payload = {...values, if (id == null) 'organizer_id': userId};
+    final payload = {
+      ...values,
+      if (id == null) 'id': values['id'] ?? _uuid.v4(),
+      if (id == null) 'organizer_id': userId,
+    };
     if (id == null) {
-      final row = await client
-          .from('tournaments')
-          .insert(payload)
-          .select('id')
-          .single();
-      return row['id'] as String;
+      try {
+        final row = await client
+            .from('tournaments')
+            .insert(payload)
+            .select('id')
+            .single();
+        return row['id'] as String;
+      } catch (error) {
+        final local = _localDatabase;
+        if (local == null || !LocalDatabase.isNetworkFailure(error)) rethrow;
+        return local.queueInsert(
+          userId: userId,
+          table: 'tournaments',
+          payload: payload,
+          cacheKey: 'competition:tournaments:$userId:all:$userId',
+        );
+      }
     } else {
-      final updated = await client
-          .from('tournaments')
-          .update(payload)
-          .eq('id', id)
-          .select('id')
-          .maybeSingle();
-      if (updated == null) {
-        throw const AuthException(
-          'Turnamen tidak ditemukan atau Anda tidak memiliki akses untuk mengubahnya.',
+      try {
+        final updated = await client
+            .from('tournaments')
+            .update(payload)
+            .eq('id', id)
+            .select('id')
+            .maybeSingle();
+        if (updated == null) {
+          throw const AuthException(
+            'Turnamen tidak ditemukan atau Anda tidak memiliki akses untuk mengubahnya.',
+          );
+        }
+      } catch (error) {
+        final local = _localDatabase;
+        if (local == null || !LocalDatabase.isNetworkFailure(error)) rethrow;
+        await local.queueUpdate(
+          userId: userId,
+          table: 'tournaments',
+          recordId: id,
+          payload: payload,
+          cacheKey: 'competition:tournaments:$userId:all:$userId',
         );
       }
       return id;
@@ -74,7 +120,7 @@ class CompetitionRepository {
     }
   }
 
-  Future<List<Map<String, dynamic>>> teams() async {
+  Future<List<Map<String, dynamic>>> teams() => _readThrough('teams', () async {
     final owned = await client
         .from('teams')
         .select('id,name,city,owner_id')
@@ -96,29 +142,57 @@ class CompetitionRepository {
           .inFilter('id', ids.toList())
           .order('name'),
     );
-  }
+  });
 
   Future<String> saveTeam(Map<String, dynamic> values, {String? id}) async {
     if (id == null || values.containsKey('name')) {
       _requireText(values['name'] as String?, 'Nama tim wajib diisi.');
     }
     if (id == null) {
-      final row = await client
-          .from('teams')
-          .insert({...values, 'owner_id': userId})
-          .select('id')
-          .single();
-      return row['id'] as String;
+      final payload = {
+        ...values,
+        'id': values['id'] ?? _uuid.v4(),
+        'owner_id': userId,
+      };
+      try {
+        final row = await client
+            .from('teams')
+            .insert(payload)
+            .select('id')
+            .single();
+        return row['id'] as String;
+      } catch (error) {
+        final local = _localDatabase;
+        if (local == null || !LocalDatabase.isNetworkFailure(error)) rethrow;
+        return local.queueInsert(
+          userId: userId,
+          table: 'teams',
+          payload: payload,
+          cacheKey: 'competition:teams:$userId',
+        );
+      }
     } else {
-      final updated = await client
-          .from('teams')
-          .update(values)
-          .eq('id', id)
-          .select('id')
-          .maybeSingle();
-      if (updated == null) {
-        throw const AuthException(
-          'Tim tidak ditemukan atau Anda tidak memiliki akses untuk mengubahnya.',
+      try {
+        final updated = await client
+            .from('teams')
+            .update(values)
+            .eq('id', id)
+            .select('id')
+            .maybeSingle();
+        if (updated == null) {
+          throw const AuthException(
+            'Tim tidak ditemukan atau Anda tidak memiliki akses untuk mengubahnya.',
+          );
+        }
+      } catch (error) {
+        final local = _localDatabase;
+        if (local == null || !LocalDatabase.isNetworkFailure(error)) rethrow;
+        await local.queueUpdate(
+          userId: userId,
+          table: 'teams',
+          recordId: id,
+          payload: values,
+          cacheKey: 'competition:teams:$userId',
         );
       }
       return id;
@@ -139,14 +213,16 @@ class CompetitionRepository {
     }
   }
 
-  Future<List<Map<String, dynamic>>> players(String teamId) async =>
-      List<Map<String, dynamic>>.from(
-        await client
-            .from('players')
-            .select('*')
-            .eq('team_id', teamId)
-            .order('name'),
-      );
+  Future<List<Map<String, dynamic>>> players(String teamId) => _readThrough(
+    'players:$teamId',
+    () async => List<Map<String, dynamic>>.from(
+      await client
+          .from('players')
+          .select('*')
+          .eq('team_id', teamId)
+          .order('name'),
+    ),
+  );
 
   Future<void> savePlayer(
     String teamId,
@@ -157,13 +233,41 @@ class CompetitionRepository {
       _requireText(values['name'] as String?, 'Nama pemain wajib diisi.');
     }
     if (id == null) {
-      await client.from('players').insert({...values, 'team_id': teamId});
+      final payload = {
+        ...values,
+        'id': values['id'] ?? _uuid.v4(),
+        'team_id': teamId,
+      };
+      try {
+        await client.from('players').insert(payload);
+      } catch (error) {
+        final local = _localDatabase;
+        if (local == null || !LocalDatabase.isNetworkFailure(error)) rethrow;
+        await local.queueInsert(
+          userId: userId,
+          table: 'players',
+          payload: payload,
+          cacheKey: 'competition:players:$teamId:$userId',
+        );
+      }
     } else {
-      await client
-          .from('players')
-          .update(values)
-          .eq('id', id)
-          .eq('team_id', teamId);
+      try {
+        await client
+            .from('players')
+            .update(values)
+            .eq('id', id)
+            .eq('team_id', teamId);
+      } catch (error) {
+        final local = _localDatabase;
+        if (local == null || !LocalDatabase.isNetworkFailure(error)) rethrow;
+        await local.queueUpdate(
+          userId: userId,
+          table: 'players',
+          recordId: id,
+          payload: {...values, 'team_id': teamId},
+          cacheKey: 'competition:players:$teamId:$userId',
+        );
+      }
     }
   }
 
@@ -181,15 +285,18 @@ class CompetitionRepository {
     }
   }
 
-  Future<List<Map<String, dynamic>>> teamFormations(String teamId) async =>
-      List<Map<String, dynamic>>.from(
-        await client
-            .from('team_formations')
-            .select(
-              '*,team_formation_players(player_id,slot_code,x,y,players(id,name,jersey_number,position,team_id))',
-            )
-            .eq('team_id', teamId)
-            .order('updated_at', ascending: false),
+  Future<List<Map<String, dynamic>>> teamFormations(String teamId) =>
+      _readThrough(
+        'team_formations:$teamId',
+        () async => List<Map<String, dynamic>>.from(
+          await client
+              .from('team_formations')
+              .select(
+                '*,team_formation_players(player_id,slot_code,x,y,players(id,name,jersey_number,position,team_id))',
+              )
+              .eq('team_id', teamId)
+              .order('updated_at', ascending: false),
+        ),
       );
 
   Future<String> saveTeamFormation({
@@ -255,16 +362,19 @@ class CompetitionRepository {
   Future<List<Map<String, dynamic>>> registrations({
     String? tournamentId,
     String? teamId,
-  }) async {
-    var query = client
-        .from('registrations')
-        .select('*,teams(id,name,city,logo_url,owner_id),tournaments(name)');
-    if (tournamentId != null) query = query.eq('tournament_id', tournamentId);
-    if (teamId != null) query = query.eq('team_id', teamId);
-    return List<Map<String, dynamic>>.from(
-      await query.order('created_at', ascending: false),
-    );
-  }
+  }) => _readThrough(
+    'registrations:${tournamentId ?? 'all'}:${teamId ?? 'all'}',
+    () async {
+      var query = client
+          .from('registrations')
+          .select('*,teams(id,name,city,logo_url,owner_id),tournaments(name)');
+      if (tournamentId != null) query = query.eq('tournament_id', tournamentId);
+      if (teamId != null) query = query.eq('team_id', teamId);
+      return List<Map<String, dynamic>>.from(
+        await query.order('created_at', ascending: false),
+      );
+    },
+  );
 
   Future<String> register(String tournamentId, String teamId) async {
     final existing = await client
@@ -349,13 +459,16 @@ class CompetitionRepository {
     ),
   );
 
-  Future<List<Map<String, dynamic>>> groups(String tournamentId) async =>
-      List<Map<String, dynamic>>.from(
-        await client
-            .from('tournament_groups')
-            .select('*,group_teams(team_id,teams(name))')
-            .eq('tournament_id', tournamentId)
-            .order('name'),
+  Future<List<Map<String, dynamic>>> groups(String tournamentId) =>
+      _readThrough(
+        'groups:$tournamentId',
+        () async => List<Map<String, dynamic>>.from(
+          await client
+              .from('tournament_groups')
+              .select('*,group_teams(team_id,teams(name))')
+              .eq('tournament_id', tournamentId)
+              .order('name'),
+        ),
       );
 
   Future<void> saveGroup(String tournamentId, String name, {String? id}) async {
@@ -424,18 +537,21 @@ class CompetitionRepository {
   Future<List<Map<String, dynamic>>> matches({
     String? tournamentId,
     String? teamId,
-  }) async {
-    var query = client
-        .from('matches')
-        .select(
-          '*,home:teams!matches_home_team_id_fkey(name),away:teams!matches_away_team_id_fkey(name),tournaments(name)',
-        );
-    if (tournamentId != null) query = query.eq('tournament_id', tournamentId);
-    if (teamId != null) {
-      query = query.or('home_team_id.eq.$teamId,away_team_id.eq.$teamId');
-    }
-    return List<Map<String, dynamic>>.from(await query.order('match_date'));
-  }
+  }) => _readThrough(
+    'matches:${tournamentId ?? 'all'}:${teamId ?? 'all'}',
+    () async {
+      var query = client
+          .from('matches')
+          .select(
+            '*,home:teams!matches_home_team_id_fkey(name),away:teams!matches_away_team_id_fkey(name),tournaments(name)',
+          );
+      if (tournamentId != null) query = query.eq('tournament_id', tournamentId);
+      if (teamId != null) {
+        query = query.or('home_team_id.eq.$teamId,away_team_id.eq.$teamId');
+      }
+      return List<Map<String, dynamic>>.from(await query.order('match_date'));
+    },
+  );
 
   Future<void> saveMatch(Map<String, dynamic> values, {String? id}) async {
     if (values['home_team_id'] == values['away_team_id']) {
@@ -472,17 +588,20 @@ class CompetitionRepository {
     }
   }
 
-  Future<List<Map<String, dynamic>>> standings(String tournamentId) async =>
-      List<Map<String, dynamic>>.from(
-        await client.rpc(
-          'get_tournament_standings',
-          params: {'p_tournament_id': tournamentId},
+  Future<List<Map<String, dynamic>>> standings(String tournamentId) =>
+      _readThrough(
+        'standings:$tournamentId',
+        () async => List<Map<String, dynamic>>.from(
+          await client.rpc(
+            'get_tournament_standings',
+            params: {'p_tournament_id': tournamentId},
+          ),
         ),
       );
 
   Future<List<Map<String, dynamic>>> announcements({
     String? tournamentId,
-  }) async {
+  }) => _readThrough('announcements:${tournamentId ?? 'visible'}', () async {
     // announcements.tournament_id and the composite
     // (tournament_id, organizer_id) both reference tournaments. Tell PostgREST
     // which FK to use so embedding the parent tournament is unambiguous.
@@ -493,7 +612,7 @@ class CompetitionRepository {
     return List<Map<String, dynamic>>.from(
       await query.order('created_at', ascending: false),
     );
-  }
+  });
 
   Future<void> saveAnnouncement(
     String tournamentId,
@@ -585,6 +704,11 @@ class CompetitionRepository {
     required XFile file,
     required bool allowPdf,
   }) async {
+    if (_localDatabase?.status.value.isOffline == true) {
+      throw const FormatException(
+        'Unggah foto memerlukan internet. Perubahan teks yang sudah disimpan lokal akan tersinkron saat koneksi kembali.',
+      );
+    }
     final Uint8List bytes = await file.readAsBytes();
     if (bytes.isEmpty) {
       throw const FormatException('File kosong. Pilih file lain.');
@@ -648,14 +772,16 @@ class CompetitionRepository {
     Duration expiresIn = const Duration(minutes: 30),
   }) => client.storage.from(bucket).createSignedUrl(path, expiresIn.inSeconds);
 
-  Future<List<Map<String, dynamic>>> notifications() async =>
-      List<Map<String, dynamic>>.from(
-        await client
-            .from('notifications')
-            .select('*')
-            .eq('user_id', userId)
-            .order('created_at', ascending: false),
-      );
+  Future<List<Map<String, dynamic>>> notifications() => _readThrough(
+    'notifications',
+    () async => List<Map<String, dynamic>>.from(
+      await client
+          .from('notifications')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', ascending: false),
+    ),
+  );
 
   Future<void> markNotificationRead(String id, bool isRead) async {
     await client
